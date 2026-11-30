@@ -93,8 +93,8 @@
     <main>
       <h1>tiny-web-push</h1>
       <p class="muted">
-        Press the button. Your browser subscribes, hands the subscription to this demo's server, and
-        the server sends you a real push notification.
+        Press the button. Your browser makes a throwaway key pair with this library, subscribes, and
+        a server sends you a real push notification, encrypted so only your browser can read it.
         <a href="https://github.com/cameronspears/tiny-web-push">Source on GitHub</a>.
       </p>
 
@@ -108,7 +108,7 @@
       <p id="received" hidden></p>
 
       <h2>The server side</h2>
-      <p class="muted">The send in <code>demo/server.mjs</code>, trimmed.</p>
+      <p class="muted">The send in <code>api/send.js</code>, a Vercel Edge function, trimmed.</p>
 <pre>import { sendWebPush } from 'tiny-web-push';
 
 const outcome = await sendWebPush(
@@ -123,6 +123,8 @@ const outcome = await sendWebPush(
     </main>
 
     <script type="module">
+      import { generateVapidKeys } from './tiny-web-push.js';
+
       const button = document.getElementById('send');
       const status = document.getElementById('status');
       const log = document.getElementById('log');
@@ -133,7 +135,7 @@ const outcome = await sendWebPush(
         sent: 'The push service accepted it. Watch for the notification.',
         gone: 'The push service says this subscription is dead. Press the button again.',
         throttled: 'Sending too fast. Wait a moment and try again.',
-        auth: 'The push service rejected the VAPID keys. Restart the demo server.',
+        auth: 'The push service rejected the VAPID keys. Press the button again.',
         invalid: 'The server refused this subscription before sending.',
         failed: 'The push service could not be reached. Check your connection.',
       };
@@ -196,23 +198,25 @@ const outcome = await sendWebPush(
           }
           note('Permission granted');
 
-          const registration = await navigator.serviceWorker.register('/sw.js');
+          const registration = await navigator.serviceWorker.register('sw.js');
           await navigator.serviceWorker.ready;
           note('Service worker ready');
 
-          const { publicKey } = await fetch('/api/key').then((r) => r.json());
-          // The server makes new keys each run, so drop any subscription made with old ones.
+          // A real app makes one pair and keeps it. The demo makes a new one each time, so the
+          // old subscription (tied to the old key) has to go first.
+          const keys = await generateVapidKeys();
+          note('Made a VAPID key pair in your browser');
           await (await registration.pushManager.getSubscription())?.unsubscribe();
           const subscription = await registration.pushManager.subscribe({
             userVisibleOnly: true,
-            applicationServerKey: publicKey,
+            applicationServerKey: keys.publicKey,
           });
           note(`Subscribed with ${new URL(subscription.endpoint).hostname}`);
 
           const response = await fetch('/api/send', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(subscription),
+            body: JSON.stringify({ subscription, keys }),
           });
           const outcome = await response.json();
           if (!response.ok) throw new Error(outcome.error ?? `Server answered ${response.status}`);

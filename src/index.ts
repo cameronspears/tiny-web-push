@@ -476,7 +476,10 @@ export async function sendWebPush(
       method: 'POST',
       headers,
       body: body as Uint8Array<ArrayBuffer>,
-      redirect: 'error',
+      // Never follow a redirect. 'error' would say so more plainly, but edge runtimes such as
+      // Vercel Edge and Cloudflare Workers reject it, so a redirect comes back as a 3xx (or 0) and
+      // counts as failed.
+      redirect: 'manual',
       signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
     });
   } catch {
