@@ -241,7 +241,7 @@ describe('sendWebPush', () => {
     const [url, init] = fetchImpl.mock.calls[0]!;
     expect(url).toBe(browser.subscription.endpoint);
     expect(init.method).toBe('POST');
-    expect(init.redirect).toBe('error');
+    expect(init.redirect).toBe('manual');
     expect(init.signal).toBeInstanceOf(AbortSignal);
     const headers = init.headers as Record<string, string>;
     expect(headers.TTL).toBe('1800');
@@ -284,6 +284,8 @@ describe('sendWebPush', () => {
       [403, 'auth'],
       [400, 'invalid'],
       [413, 'invalid'],
+      [0, 'failed'],
+      [302, 'failed'],
       [500, 'failed'],
       [503, 'failed'],
     ];

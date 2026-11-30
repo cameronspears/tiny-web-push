@@ -2,7 +2,12 @@
 
 All notable changes to this package are listed here. It follows [semantic versioning](https://semver.org).
 
-## 0.1.0 (unreleased)
+## 0.1.1
+
+- Fix: sending failed on Vercel Edge and Cloudflare Workers, which reject `redirect: 'error'`. It now uses `redirect: 'manual'`, so it still never follows a redirect, and a redirect counts as `failed`.
+- A live demo at https://tiny-web-push.vercel.app, sending from a Vercel Edge function.
+
+## 0.1.0
 
 First release.
 

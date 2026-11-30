@@ -1,6 +1,6 @@
 {
   "name": "tiny-web-push",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Send Web Push notifications from Node, Deno, Bun, Cloudflare Workers or Vercel Edge with no dependencies. RFC 8291 encryption and RFC 8292 VAPID on Web Crypto.",
   "keywords": [
     "web-push",
