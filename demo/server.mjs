@@ -12,6 +12,10 @@ const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
   '/tiny-web-push.js': ['../dist/index.js', 'text/javascript; charset=utf-8'],
+  '/icon.svg': ['icon.svg', 'image/svg+xml'],
+  '/icon-192.png': ['icon-192.png', 'image/png'],
+  '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png'],
+  '/badge-96.png': ['badge-96.png', 'image/png'],
 };
 
 async function readBody(req, limit = 8192) {
