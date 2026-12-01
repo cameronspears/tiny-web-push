@@ -10,6 +10,8 @@ self.addEventListener('push', (event) => {
     (async () => {
       await self.registration.showNotification(data.title ?? 'New message', {
         body: data.body,
+        icon: 'icon-192.png',
+        badge: 'badge-96.png',
         tag: 'tiny-web-push-demo',
       });
       for (const client of await self.clients.matchAll({ type: 'window' })) {

@@ -2,6 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "pnpm install --frozen-lockfile",
-  "buildCommand": "pnpm build && mkdir -p out && cp demo/index.html demo/sw.js out/ && cp dist/index.js out/tiny-web-push.js",
+  "buildCommand": "pnpm build && mkdir -p out && cp demo/index.html demo/sw.js demo/*.svg demo/*.png out/ && cp dist/index.js out/tiny-web-push.js",
   "outputDirectory": "out"
 }
