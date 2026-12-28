@@ -2,6 +2,12 @@
 
 All notable changes to this package are listed here. It follows [semantic versioning](https://semver.org).
 
+## 0.1.2
+
+- Simultaneous sends to the same push service share one signature when they use the same VAPID credentials. Each message still gets its own encryption.
+- Each send keeps the destination, keys and message it started with, even if you reuse the subscription.
+- An invalid topic, lifetime or urgency returns `invalid` before the library sends a request.
+
 ## 0.1.1
 
 - Fix: sending failed on Vercel Edge and Cloudflare Workers, which reject `redirect: 'error'`. It now uses `redirect: 'manual'`, so it still never follows a redirect, and a redirect counts as `failed`.
