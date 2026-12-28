@@ -32,7 +32,7 @@ export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 export type SendWebPushOptions = {
   /** Your VAPID keys and contact URL. */
   vapid: VapidOptions;
-  /** Seconds the push service keeps the message for an offline browser. Default 4 weeks. */
+  /** Whole seconds to keep the message for an offline browser. Use 0 for immediate delivery only. Default 4 weeks. */
   ttl?: number;
   /** How urgent the message is. Default `'normal'`. */
   urgency?: Urgency;
@@ -242,16 +242,30 @@ export async function encryptWebPushPayload(
   return concat(header, sender.publicKey, ciphertext);
 }
 
-const signingKeys = new Map<string, CryptoKey>();
+// Store the promise before awaiting it, so simultaneous sends share the first
+// key check and signature. A failed attempt must never block the next batch.
+function shareVapidWork<T>(maxAge = Infinity) {
+  const entries = new Map<string, { result: Promise<T>; issuedAt: number }>();
+  return (id: string, start: () => Promise<T>, now = 0): Promise<T> => {
+    const entry = entries.get(id);
+    if (entry && now >= entry.issuedAt && now - entry.issuedAt < maxAge) return entry.result;
+
+    const result = start();
+    if (!entry && entries.size >= 32) entries.delete(entries.keys().next().value!);
+    entries.set(id, { result, issuedAt: now });
+    result.catch(() => {
+      if (entries.get(id)?.result === result) entries.delete(id);
+    });
+    return result;
+  };
+}
+
+const signingKeys = shareVapidWork<CryptoKey>();
 
 /** The private key, ready to sign. Rejects unless both keys are valid and belong together. */
-async function vapidSigningKey(vapid: VapidOptions): Promise<CryptoKey> {
-  const cacheKey = `${vapid.publicKey}|${vapid.privateKey}`;
-  const cached = signingKeys.get(cacheKey);
-  if (cached) return cached;
-
-  const publicKey = decodeBase64Url(vapid.publicKey, 65);
-  const d = decodeBase64Url(vapid.privateKey, 32);
+async function vapidSigningKey(publicValue: string, privateValue: string): Promise<CryptoKey> {
+  const publicKey = decodeBase64Url(publicValue, 65);
+  const d = decodeBase64Url(privateValue, 32);
   if (!publicKey || publicKey[0] !== 0x04 || !d) throw new TypeError('Invalid VAPID keys');
   let verifyKey: CryptoKey;
   try {
@@ -284,14 +298,12 @@ async function vapidSigningKey(vapid: VapidOptions): Promise<CryptoKey> {
     // A runtime that does check refuses the import; that is a mismatch too.
   }
   if (!matches || !key) throw new TypeError('VAPID public and private keys do not match');
-  if (signingKeys.size > 32) signingKeys.clear();
-  signingKeys.set(cacheKey, key);
   return key;
 }
 
 const VAPID_TOKEN_LIFETIME_SECONDS = 12 * 60 * 60;
 const VAPID_TOKEN_REUSE_SECONDS = 60 * 60;
-const vapidTokens = new Map<string, { header: string; issuedAt: number }>();
+const vapidTokens = shareVapidWork<string>(VAPID_TOKEN_REUSE_SECONDS);
 
 /**
  * Builds the VAPID `Authorization` header for one push service (RFC 8292). The token lasts
@@ -310,30 +322,23 @@ export async function vapidAuthorization(
   vapid: VapidOptions,
   nowSec: number = Math.floor(Date.now() / 1000)
 ): Promise<string> {
-  if (!/^(mailto:|https:)/.test(vapid.subject)) {
+  const { publicKey, privateKey, subject } = vapid;
+  if (!/^(mailto:|https:)/.test(subject)) {
     throw new TypeError('VAPID subject must be a mailto: or https: URL');
   }
-  const key = await vapidSigningKey(vapid);
+  const key = await signingKeys(`${publicKey}|${privateKey}`, () => vapidSigningKey(publicKey, privateKey));
   const audience = new URL(endpoint).origin;
-  const cacheKey = `${vapid.publicKey}|${vapid.subject}|${audience}`;
-  const cached = vapidTokens.get(cacheKey);
-  if (cached && nowSec >= cached.issuedAt && nowSec - cached.issuedAt < VAPID_TOKEN_REUSE_SECONDS) {
-    return cached.header;
-  }
-
-  const encode = (value: unknown) => encodeBase64Url(utf8(JSON.stringify(value)));
-  const unsigned = `${encode({ typ: 'JWT', alg: 'ES256' })}.${encode({
-    aud: audience,
-    exp: nowSec + VAPID_TOKEN_LIFETIME_SECONDS,
-    sub: vapid.subject,
-  })}`;
-  // Web Crypto signs ECDSA as raw r || s (64 bytes), which is exactly what a JWT wants.
-  const raw = new Uint8Array(await subtle().sign(ES256, key, utf8(unsigned)));
-  const signature = encodeBase64Url(raw);
-  const header = `vapid t=${unsigned}.${signature}, k=${vapid.publicKey}`;
-  if (vapidTokens.size > 32) vapidTokens.clear();
-  vapidTokens.set(cacheKey, { header, issuedAt: nowSec });
-  return header;
+  return vapidTokens(`${publicKey}|${subject}|${audience}`, async () => {
+    const encode = (value: unknown) => encodeBase64Url(utf8(JSON.stringify(value)));
+    const unsigned = `${encode({ typ: 'JWT', alg: 'ES256' })}.${encode({
+      aud: audience,
+      exp: nowSec + VAPID_TOKEN_LIFETIME_SECONDS,
+      sub: subject,
+    })}`;
+    // Web Crypto returns the raw signature that a JWT needs.
+    const raw = new Uint8Array(await subtle().sign(ES256, key, utf8(unsigned)));
+    return `vapid t=${unsigned}.${encodeBase64Url(raw)}, k=${publicKey}`;
+  }, nowSec);
 }
 
 /**
@@ -441,20 +446,36 @@ export async function sendWebPush(
   options: SendWebPushOptions
 ): Promise<WebPushSendResult> {
   const endpoint = parseEndpoint(subscription?.endpoint);
+  if (!endpoint) return { result: 'invalid', status: null, host: null };
+  const { href, hostname: host } = endpoint;
   const allow = options.allowEndpoint ?? isKnownPushService;
-  if (!endpoint || !allow(endpoint)) return { result: 'invalid', status: null, host: null };
-  const host = endpoint.hostname;
+  if (!allow(endpoint)) return { result: 'invalid', status: null, host: null };
+  const { ttl = 4 * 7 * 24 * 60 * 60, topic, urgency = 'normal', timeoutMs = 10_000 } = options;
+  if (
+    (topic !== undefined && (typeof topic !== 'string' || topic.length > 32 || !BASE64URL.test(topic))) ||
+    !Number.isSafeInteger(ttl) || ttl < 0 ||
+    !['very-low', 'low', 'normal', 'high'].includes(urgency)
+  ) return { result: 'invalid', status: null, host };
 
-  // Bad VAPID options throw here, before anything is sent.
-  const authorization = await vapidAuthorization(endpoint.href, options.vapid);
-
+  // Read this send's inputs before the caller can reuse them for the next one.
+  const fetchImpl: FetchLike = options.fetch ?? fetch;
   const browserKey = decodeBase64Url(subscription.keys?.p256dh, 65);
   const authSecret = decodeBase64Url(subscription.keys?.auth, 16);
-  if (!browserKey || !authSecret) return { result: 'invalid', status: null, host };
+  if (!browserKey || !authSecret || (typeof payload !== 'string' && !(payload instanceof Uint8Array))
+      || payload.length > MAX_PAYLOAD_BYTES) {
+    return { result: 'invalid', status: null, host };
+  }
+  let plaintext: Uint8Array;
+  try {
+    plaintext = typeof payload === 'string' ? utf8(payload) : new Uint8Array(payload);
+  } catch {
+    return { result: 'invalid', status: null, host };
+  }
+  if (plaintext.length > MAX_PAYLOAD_BYTES) return { result: 'invalid', status: null, host };
+  const authorization = await vapidAuthorization(href, options.vapid);
 
   let body: Uint8Array;
   try {
-    const plaintext = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
     body = await encryptWebPushPayload(plaintext, browserKey, authSecret);
   } catch {
     return { result: 'invalid', status: null, host };
@@ -462,17 +483,16 @@ export async function sendWebPush(
 
   const headers: Record<string, string> = {
     Authorization: authorization,
-    TTL: String(Math.max(0, Math.floor(options.ttl ?? 4 * 7 * 24 * 60 * 60))),
-    Urgency: options.urgency ?? 'normal',
+    TTL: String(ttl),
+    Urgency: urgency,
     'Content-Encoding': 'aes128gcm',
     'Content-Type': 'application/octet-stream',
   };
-  if (options.topic) headers.Topic = options.topic;
+  if (topic) headers.Topic = topic;
 
-  const fetchImpl: FetchLike = options.fetch ?? fetch;
   let response: Response;
   try {
-    response = await fetchImpl(subscription.endpoint, {
+    response = await fetchImpl(href, {
       method: 'POST',
       headers,
       body: body as Uint8Array<ArrayBuffer>,
@@ -480,7 +500,7 @@ export async function sendWebPush(
       // Vercel Edge and Cloudflare Workers reject it, so a redirect comes back as a 3xx (or 0) and
       // counts as failed.
       redirect: 'manual',
-      signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return { result: 'failed', status: null, host };

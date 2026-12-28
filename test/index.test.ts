@@ -13,6 +13,7 @@ import {
   sendWebPush,
   vapidAuthorization,
   type FetchLike,
+  type Urgency,
   type VapidOptions,
 } from '../src/index.js';
 
@@ -208,6 +209,25 @@ describe('RFC 8292 VAPID', () => {
     expect(await at('https://web.push.apple.com/b', 1000)).not.toBe(first);
   });
 
+  it('shares one key check and signature across a batch and retries a failed refresh', async () => {
+    const vapid = await makeVapid();
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    const at = (path: number, now: number) =>
+      vapidAuthorization(`https://fcm.googleapis.com/${path}`, vapid, now);
+    try {
+      const batch = await Promise.all(Array.from({ length: 32 }, (_, i) => at(i, 0)));
+      expect(new Set(batch).size).toBe(1);
+      expect(sign).toHaveBeenCalledTimes(2);
+      sign.mockRejectedValueOnce(new Error('interrupted'));
+      await expect(at(0, 3600)).rejects.toThrow('interrupted');
+      const refreshed = await at(1, 3600);
+      expect(refreshed).not.toBe(batch[0]);
+      expect(await at(2, 3599)).not.toBe(refreshed);
+    } finally {
+      sign.mockRestore();
+    }
+  });
+
   it('throws on mismatched keys or a bad subject', async () => {
     const vapid = await makeVapid();
     const other = await generateVapidKeys();
@@ -222,6 +242,38 @@ describe('RFC 8292 VAPID', () => {
 });
 
 describe('sendWebPush', () => {
+  it('keeps the original destination, keys, and message when the caller reuses them', async () => {
+    const browser = makeBrowser();
+    const { subscription } = browser;
+    const original = subscription.endpoint;
+    const bytes = Buffer.from('first');
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(okResponse().response);
+    const sending = sendWebPush(subscription, bytes, { vapid: await makeVapid(), fetch });
+    subscription.endpoint = 'https://web.push.apple.com/next';
+    subscription.keys = makeBrowser().subscription.keys;
+    bytes.fill(0);
+    expect((await sending).result).toBe('sent');
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe(original);
+    expect(decrypt(init.body as Uint8Array, browser.ecdh, browser.auth).plaintext.toString()).toBe('first');
+  });
+
+  it('rejects bad delivery headers locally and accepts the topic and TTL boundaries', async () => {
+    const { subscription } = makeBrowser();
+    const options = { vapid: await makeVapid(), fetch: vi.fn<FetchLike>().mockResolvedValue(okResponse().response) };
+    for (const bad of [
+      { topic: 'news today' }, { topic: 'a/b' }, { topic: '' }, { topic: 'a'.repeat(33) },
+      { ttl: NaN }, { ttl: Infinity }, { ttl: -1 }, { ttl: 0.5 }, { urgency: 'urgent' as Urgency },
+    ]) {
+      expect(await sendWebPush(subscription, 'x', { ...options, ...bad })).toEqual({
+        result: 'invalid', status: null, host: 'fcm.googleapis.com',
+      });
+    }
+    expect(options.fetch).not.toHaveBeenCalled();
+    const good = await sendWebPush(subscription, 'x', { ...options, ttl: 0, topic: '-_1a'.repeat(8) });
+    expect(good.result).toBe('sent');
+  });
+
   it('POSTs the encrypted body with the Web Push headers and no redirects', async () => {
     const vapid = await makeVapid();
     const browser = makeBrowser();

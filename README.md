@@ -89,8 +89,8 @@ A failed send never throws. It comes back as one of six results:
 - `throttled` (429): you're sending too fast. Try again later.
 - `auth` (401 or 403): the push service rejected your VAPID keys. A 403 can also mean the browser
   subscribed with a different public key.
-- `invalid` (400 or 413, or refused before sending): a bad endpoint, unreadable keys, a payload
-  that's too long or a bad topic. Don't retry it as is.
+- `invalid` (400 or 413, or refused before sending) means you need to check the endpoint, keys,
+  payload size, topic, lifetime, or urgency before retrying.
 - `failed` (a network error, a timeout or any other status): try again later.
 
 Only `gone` means you should delete the subscription. The result also has `status` (`null` if no
@@ -106,14 +106,19 @@ way.
 
 - `vapid` (required): `{ publicKey, privateKey, subject }`. The subject is a `mailto:` or `https:`
   URL where the push service can reach you.
-- `ttl` (default 4 weeks): seconds the push service holds the message for a browser that's offline.
-- `urgency` (default `'normal'`): `'very-low'`, `'low'`, `'normal'` or `'high'`.
-- `topic`: a newer message with the same topic replaces one that hasn't been delivered yet.
+- `ttl` (default 4 weeks) sets how long the push service holds a message for an offline browser.
+  Use a positive whole number of seconds or `0` to skip storage.
+- `urgency` defaults to `'normal'`. Choose `'very-low'`, `'low'`, `'normal'`, or `'high'`.
+- `topic` replaces a pending message with the same topic for the same subscription.
+  Use 1 to 32 characters from A–Z, a–z, 0–9, hyphens, and underscores.
 - `timeoutMs` (default `10000`): how long to wait for the push service.
 - `fetch`: your own fetch, for tests or a proxy.
 - `allowEndpoint` (default `isKnownPushService`): which endpoints it will send to. Out of the box
   that's only the push services of Chrome, Firefox, Safari and Edge, so a forged subscription can't
   make your server send requests anywhere else. Https is always required.
+
+If the topic, lifetime, or urgency falls outside these [Web Push rules](https://www.rfc-editor.org/rfc/rfc8030#section-5),
+`sendWebPush` returns `invalid` without contacting the push service.
 
 The payload can be a string or bytes, up to 3993 bytes. If you need more, send an ID and fetch the
 rest.
