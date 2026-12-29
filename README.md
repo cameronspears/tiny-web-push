@@ -3,9 +3,8 @@
 Send web push notifications from Node, Deno, Bun, Cloudflare Workers or Vercel Edge. Built on Web
 Crypto and `fetch`, with no dependencies.
 
-**[Try the live demo](https://tiny-web-push.vercel.app).** Press the button and a Vercel Edge
-function sends your browser a real notification. To run it yourself, clone this repo, run
-`pnpm install && pnpm demo` and open http://localhost:4174.
+**Run the demo locally.** Clone this repository, run `pnpm install && pnpm demo`, and open
+[the demo](http://localhost:4174). Press the button to send a test notification to your own browser.
 
 ```bash
 npm install tiny-web-push
